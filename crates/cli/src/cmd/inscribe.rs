@@ -136,6 +136,12 @@ pub fn run(args: &InscribeArgs) -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     // ── Sign reveal tx (Tapscript spend for input 0) ─────────────
+    // `sign_reveal_tx` only signs a single-input root reveal. A child reveal puts
+    // the parent at input 0 and the commit at input 1, which this signer does not
+    // handle yet (and `--parent` is rejected above).
+    if plan.commit_input_index() != 0 || plan.reveal_tx.input.len() != 1 {
+        return Err("internal: the CLI signer only supports single-input root reveals".into());
+    }
     let commit_txout = TxOut {
         value: plan.commit_tx.output[0].value,
         script_pubkey: plan.commit_tx.output[0].script_pubkey.clone(),
