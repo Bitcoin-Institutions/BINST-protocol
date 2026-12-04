@@ -64,12 +64,80 @@ pub struct InstitutionBody {
 }
 
 /// A step definition within a process template inscription.
+///
+/// v0 steps carry `name` and an optional `action_type`. v1 catalog steps
+/// (`v: 1`, see `$defs/process_template_v1` in the schema) add `step`,
+/// `role` and `params`; plain steps in a v1 template leave them out.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StepDef {
     pub name: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action_type: Option<String>,
+
+    /// v1: step type ID from the cited catalog, e.g. `nostr.zap@1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+
+    /// v1: role slug that performs the step, e.g. `example-treasurer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+
+    /// v1: params of the step type, checked against the cited catalog by
+    /// readers that load it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+impl StepDef {
+    /// A v0-style step: a name and an optional action type.
+    pub fn plain(name: impl Into<String>, action_type: Option<String>) -> Self {
+        Self { name: name.into(), action_type, step: None, role: None, params: None }
+    }
+
+    /// True when this step cites a catalog step type (a v1 catalog step).
+    pub fn is_catalog_step(&self) -> bool {
+        self.step.is_some()
+    }
+}
+
+/// The step catalog a v1 process template cites.
+///
+/// The schema requires the pinned form `{ "id", "sha256" }`. The parser also
+/// accepts the bare ID string (`"binst-steps@1"`) that early binst-next
+/// builds wrote, so those bodies still load; such a citation is unpinned.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum CatalogRef {
+    /// `{ "id": "binst-steps@1", "sha256": "<hex>", "inscription_id"?: "<id>" }`
+    Pinned {
+        id: String,
+        /// SHA-256 (lowercase hex) of the exact catalog JSON bytes.
+        sha256: String,
+        /// The inscription carrying the catalog, once it is inscribed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inscription_id: Option<String>,
+    },
+    /// Bare catalog ID, not schema-valid: it does not pin the catalog bytes.
+    Unpinned(String),
+}
+
+impl CatalogRef {
+    /// The catalog ID, e.g. `binst-steps@1`.
+    pub fn id(&self) -> &str {
+        match self {
+            CatalogRef::Pinned { id, .. } => id,
+            CatalogRef::Unpinned(id) => id,
+        }
+    }
+
+    /// The pinned SHA-256, if the citation carries one.
+    pub fn sha256(&self) -> Option<&str> {
+        match self {
+            CatalogRef::Pinned { sha256, .. } => Some(sha256),
+            CatalogRef::Unpinned(_) => None,
+        }
+    }
 }
 
 /// JSON body for a `type: "process_template"` inscription.
@@ -89,6 +157,10 @@ pub struct ProcessTemplateBody {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub citrea_contract: Option<String>,
+
+    /// v1: the step catalog the steps cite. Absent in v0 templates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<CatalogRef>,
 
     pub steps: Vec<StepDef>,
 }
@@ -256,6 +328,66 @@ mod tests {
             }
             _ => panic!("Expected ProcessTemplate"),
         }
+    }
+
+    #[test]
+    fn parse_process_template_v1() {
+        let json = r#"{
+            "v": 1,
+            "type": "process_template",
+            "name": "example-membership-dues",
+            "institution_id": "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890i0",
+            "catalog": { "id": "binst-steps@1", "sha256": "d154e01381a683fdca7a024106a99f88251e8727a6397c7bdcaa12605392accb" },
+            "steps": [
+                { "name": "example-dues-zap", "action_type": "payment", "step": "nostr.zap@1",
+                  "role": "example-member", "params": { "amount_msat": 21000 } },
+                { "name": "ack", "action_type": "approval" }
+            ]
+        }"#;
+
+        let BinstEntity::ProcessTemplate(tmpl) = parse_binst_body(json).unwrap() else {
+            panic!("Expected ProcessTemplate");
+        };
+        assert_eq!(tmpl.v, 1);
+        let catalog = tmpl.catalog.as_ref().unwrap();
+        assert_eq!(catalog.id(), "binst-steps@1");
+        assert_eq!(catalog.sha256(), Some("d154e01381a683fdca7a024106a99f88251e8727a6397c7bdcaa12605392accb"));
+        let zap = &tmpl.steps[0];
+        assert!(zap.is_catalog_step());
+        assert_eq!(zap.step.as_deref(), Some("nostr.zap@1"));
+        assert_eq!(zap.role.as_deref(), Some("example-member"));
+        assert_eq!(zap.params.as_ref().unwrap()["amount_msat"], 21000);
+        assert!(!tmpl.steps[1].is_catalog_step());
+
+        // Round trip keeps every v1 field.
+        let again = serde_json::to_string(&BinstEntity::ProcessTemplate(tmpl.clone())).unwrap();
+        assert_eq!(parse_binst_body(&again).unwrap(), BinstEntity::ProcessTemplate(tmpl));
+    }
+
+    #[test]
+    fn unpinned_catalog_id_still_parses() {
+        // Early binst-next builds wrote the bare catalog ID; readers keep loading them.
+        let json = r#"{"v":1,"type":"process_template","name":"t","institution_id":"x",
+            "catalog":"binst-steps@1",
+            "steps":[{"name":"s","action_type":"payment","step":"ln.bolt11-pay@1","role":"payer","params":{}}]}"#;
+        let BinstEntity::ProcessTemplate(tmpl) = parse_binst_body(json).unwrap() else { panic!() };
+        assert_eq!(tmpl.catalog, Some(CatalogRef::Unpinned("binst-steps@1".into())));
+        assert_eq!(tmpl.catalog.unwrap().sha256(), None);
+    }
+
+    #[test]
+    fn v0_template_serializes_without_v1_fields() {
+        let tmpl = ProcessTemplateBody {
+            v: 0,
+            name: "KYC".into(),
+            institution_id: "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890i0".into(),
+            description: None,
+            citrea_contract: None,
+            catalog: None,
+            steps: vec![StepDef::plain("Upload", Some("upload".into()))],
+        };
+        let out = serde_json::to_string(&BinstEntity::ProcessTemplate(tmpl)).unwrap();
+        assert!(!out.contains("catalog") && !out.contains("\"step\"") && !out.contains("role") && !out.contains("params"), "{out}");
     }
 
     #[test]

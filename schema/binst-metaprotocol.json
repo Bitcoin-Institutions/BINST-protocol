@@ -8,8 +8,8 @@
   "required": ["v", "type"],
   "properties": {
     "v": {
-      "const": 0,
-      "description": "Schema version. 0 = pilot / testnet4."
+      "enum": [0, 1],
+      "description": "Schema version. 0 = pilot / testnet4. 1 = process templates whose steps cite the BINST step catalog (only `process_template` has a v1; every other type is still v0 only)."
     },
     "type": {
       "type": "string",
@@ -21,6 +21,7 @@
   "oneOf": [
     { "$ref": "#/$defs/institution" },
     { "$ref": "#/$defs/process_template" },
+    { "$ref": "#/$defs/process_template_v1" },
     { "$ref": "#/$defs/process_instance" },
     { "$ref": "#/$defs/step_execution" },
     { "$ref": "#/$defs/state_digest" }
@@ -134,6 +135,117 @@
             "additionalProperties": false
           },
           "description": "Step definitions (names and action types). Full descriptions live on Citrea."
+        }
+      },
+      "additionalProperties": false
+    },
+
+    "v0_action_type": {
+      "type": "string",
+      "enum": ["approval", "signature", "verification", "payment", "upload"],
+      "description": "The v0 step action type. v1 steps keep it so readers that only know v0 still show something sensible."
+    },
+
+    "step_catalog_ref": {
+      "type": "object",
+      "required": ["id", "sha256"],
+      "description": "The step catalog a v1 template cites. `sha256` pins the exact catalog bytes, because a catalog ID alone names a file that can still change.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*@[1-9][0-9]*$",
+          "maxLength": 64,
+          "description": "Catalog ID and major version, for example `binst-steps@1`."
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "SHA-256 (lowercase hex) of the exact bytes of the catalog JSON file, with no canonicalisation. Once the catalog is inscribed, this is also the SHA-256 of that inscription's body."
+        },
+        "inscription_id": {
+          "$ref": "#/$defs/inscription_id",
+          "description": "Optional: the inscription that carries the catalog, once it is inscribed. Its body must hash to `sha256`."
+        }
+      },
+      "additionalProperties": false
+    },
+
+    "step_type_id": {
+      "type": "string",
+      "pattern": "^(ln|cashu|fedimint|btc|nostr)\\.[a-z0-9-]+@[1-9][0-9]*$",
+      "maxLength": 32,
+      "description": "Step type ID from the cited catalog: `<family>.<name>@<major>`, lowercase ASCII, at most 32 characters (for example `nostr.zap@1`)."
+    },
+
+    "role_slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$",
+      "maxLength": 64,
+      "description": "Role that performs the step, as a slug (for example `example-treasurer`)."
+    },
+
+    "process_template_v1_step": {
+      "description": "A v1 step is either a catalog step (`step` and `role`, plus `params` when the type has any) or a plain step with only `name` and `action_type`, as in v0.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["name", "action_type", "step", "role"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "action_type": { "$ref": "#/$defs/v0_action_type" },
+            "step": { "$ref": "#/$defs/step_type_id" },
+            "role": { "$ref": "#/$defs/role_slug" },
+            "params": {
+              "type": "object",
+              "description": "Params of the step type; absent means none. Checked against the cited catalog's per-type param list by readers that load the catalog, not by this schema."
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["name", "action_type"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "action_type": { "$ref": "#/$defs/v0_action_type" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+
+    "process_template_v1": {
+      "type": "object",
+      "required": ["v", "type", "name", "institution_id", "catalog", "steps"],
+      "description": "A process template whose steps cite the BINST step catalog. Parent inscription MUST be an institution inscription. v0 readers still find `name` and `action_type` on every step.",
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "process_template" },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Process template name."
+        },
+        "institution_id": {
+          "$ref": "#/$defs/inscription_id",
+          "description": "Ordinals inscription ID of the parent institution (`<txid>i<vout>`). Must match the Ordinals parent tag (tag 3) in the envelope."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "citrea_contract": {
+          "$ref": "#/$defs/hex_address",
+          "description": "Citrea ProcessTemplate.sol contract address."
+        },
+        "catalog": { "$ref": "#/$defs/step_catalog_ref" },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/process_template_v1_step" },
+          "contains": { "type": "object", "required": ["step"] },
+          "description": "Step definitions. At least one step is a catalog step; a template with none is a v0 template."
         }
       },
       "additionalProperties": false
