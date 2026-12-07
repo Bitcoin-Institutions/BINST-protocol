@@ -10,5 +10,7 @@ serde_json = "1"
 thiserror = "2"
 
 [dev-dependencies]
+# Validates schema/binst-metaprotocol.json in tests only; no network resolvers.
+jsonschema = { version = "0.64", default-features = false }
 hex = "0.4"
 hex-literal = "0.4"
