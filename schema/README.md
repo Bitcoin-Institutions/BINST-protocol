@@ -21,8 +21,9 @@ Every BINST inscription uses the Ordinals envelope:
 | `step_execution` | Process instance | Record of a step | Specified, not used |
 | `state_digest` | Institution | Index of L2 activity over a range of blocks | Specified, not used |
 
-In the pilot, executions are recorded by contracts on the L2. No tool inscribes
-the last three types.
+In the pilot, executions are recorded by contracts on the L2. The last
+three types are not used. A script in `binst-pilot` can print the `ord` command
+for a `process_instance`.
 
 ## Hierarchy
 

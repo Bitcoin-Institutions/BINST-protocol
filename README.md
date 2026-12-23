@@ -17,14 +17,15 @@ BINST records institutions and process definitions as Ordinals inscriptions on B
 | [`binst-decoder`](crates/binst-decoder/) | Relates L2 state differences to contract fields; compiles spending policies | Implemented for the superseded contracts only |
 | [`cli`](crates/cli/) (package `citrea-scanner`) | The command `binst` | Implemented |
 
-The library crates have features for native use (`std`, HTTP through `ureq`) and for the browser (`wasm`).
+`binst-btc`, `binst-evm` and `binst-decoder` have a feature `wasm` for the browser. In the first two, the default feature `std` includes an HTTP client (`ureq`).
 
 ## Known limitations
 
-1. **Position of the parent.** `binst-btc` on this branch spends the parent inscription as the second input of a child's reveal. When the reveal fee exceeds 546 sat, the parent's satoshi falls into the fee and the institution is lost. The correction is commit `eefbd5b` on `wip/2026-10-local-work`. Do not use the version on `main` to publish a child at such a fee.
-2. **Proof format.** Citrea replaced RISC Zero with SP1 at testnet height 34,143,000 (about 19 November 2026). `citrea-decoder` does not extract the output of proofs in the new format.
+1. **Position of the parent.** `binst-btc` on this branch spends the parent inscription as the second input of a child's reveal. When the reveal fee is 546 sat or more, the parent's satoshi falls into the fee and the institution is lost. The correction is commit `eefbd5b` on `wip/2026-10-local-work`. Do not use the version on `main` to publish a child at such a fee. This builder also signs the leaf with the admin key over a NUMS internal key, whereas `binst-next` uses a one-time key.
+2. **Proof format.** Citrea replaced RISC Zero with SP1. On testnet, the last RISC Zero proofs are in Bitcoin block 161,766 (about 16 November 2026) and cover L2 blocks up to 33,985,925. `citrea-decoder` does not extract the output of proofs in the new format.
 3. **Contracts.** `binst-decoder` has storage layouts for `Institution`, `ProcessTemplate`, `ProcessInstance` and `BINSTDeployer`. It has none for `BINSTProcess`.
-4. **No verification of proofs or signatures.** The decoders parse Citrea's payloads. They verify neither the validity proofs nor the signatures on the payloads.
+4. **Chunks and method identifiers.** `citrea-decoder` expects a signature and a signer key in every transaction. Chunks and method-identifier updates have neither, so it does not parse them.
+5. **No verification of proofs or signatures.** The decoders parse Citrea's payloads. They verify neither the validity proofs nor the signatures on the payloads.
 
 ## Command-line tool
 
@@ -47,7 +48,7 @@ Each command accepts `--format json`.
 |---|---|---|
 | `institution` | None | In use on testnet4 |
 | `process_template` | `institution` | Version 0 in use on testnet4; version 1 experimental |
-| `process_instance` | `process_template` | Specified; not used |
+| `process_instance` | `process_template` | Specified; not used by the pilot |
 | `step_execution` | `process_instance` | Specified; not used |
 | `state_digest` | `institution` | Specified; not used |
 

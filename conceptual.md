@@ -21,7 +21,7 @@ An inscription is a document stored in a Bitcoin transaction and associated, by 
 
 The holder of its inscription. Control is transferred by sending the inscription to another address. There is no registry and no administrator account.
 
-The inscription also names a key, `admin`. It is the key declared at creation. It is not proved, and it does not change when the institution is transferred.
+The inscription also names a key, `admin`. It is the key declared at creation. For inscriptions made with the web application since 17 November 2026 it is not proved. It does not change when the institution is transferred.
 
 If the holder's key is lost, control is lost. The pilot has no recovery mechanism.
 

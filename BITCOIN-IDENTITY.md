@@ -71,9 +71,9 @@ input  0   output carrying the parent          output 0   the parent's full valu
 input  1   commit output                       output 1   546 sat, carrying the child
 ```
 
-`binst-btc` on `main` uses the opposite order, which loses the parent when the reveal fee exceeds 546 sat. See the [README](README.md#known-limitations).
+`binst-btc` on `main` uses the opposite order, which loses the parent when the reveal fee is 546 sat or more. See the [README](README.md#known-limitations).
 
-The commit output is locked to a key that is generated for one inscription. The reveal is therefore not signed by the key in `admin`.
+In `binst-next`, the commit output is locked to a key that is generated for one inscription, so the reveal is not signed by the key in `admin`. `binst-btc` uses the earlier layout, in which the leaf contains the admin key and the internal key is `H`.
 
 ## 6. Custody
 

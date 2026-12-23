@@ -13,8 +13,8 @@ Bitcoin: commitments, proofs and state differences.
 
 - The tools parse the data. They verify neither the validity proofs nor the
   signatures on the payloads.
-- Citrea replaced the RISC Zero proof system with SP1 at testnet L2 height
-  34,143,000 (about 19 November 2026) and changed the format of the published
+- Citrea replaced the RISC Zero proof system with SP1 after testnet4 block
+  161,766 (about 16 November 2026; L2 block 33,985,925) and changed the format of the published
   proof. `citrea-decoder` extracts the output of proofs in the earlier format
   only. Sequencer commitments are unaffected.
 - `binst-decoder` contains the storage layouts of the superseded contracts
@@ -69,8 +69,8 @@ OP_CHECKSIGVERIFY
 PUSH2  <kind_bytes_le>           2 bytes LE — transaction kind (u16)
 OP_FALSE
 OP_IF
-  PUSH <schnorr_signature>       64 bytes normally
-  PUSH <signer_pubkey>           33 bytes (compressed)
+  PUSH <schnorr_signature>       64 bytes; variants 0, 1 and 4 only
+  PUSH <signer_pubkey>           33 bytes (compressed); variants 0, 1 and 4 only
   PUSH <body_chunk> ...          one or many pushdata entries, concatenated
 OP_ENDIF
 PUSH8  <nonce_le>                8 bytes LE — nonce used for wtxid mining
@@ -79,7 +79,7 @@ OP_NIP
 
 The `body_chunk` bytes concatenated form a Borsh-serialized `DataOnDa` value.
 
-Why a nonce? the tapscript witness affects the transaction witness and thus the wtxid. The sequencer picks a nonce so that the resulting wtxid starts with a chosen prefix (Citrea uses `0x0202` in production; `0x02` for some testing). This creates a compact on-chain marker that quickly identifies reveal transactions.
+Why a nonce? the tapscript witness affects the transaction witness and thus the wtxid. The sequencer picks a nonce so that the resulting wtxid starts with a chosen prefix (Citrea uses `0x0202` in production; `0x02` for some testing). This refers to the raw hash. Explorers print it reversed, so there the prefix appears at the end. This creates a compact on-chain marker that quickly identifies reveal transactions.
 
 ---
 
@@ -309,6 +309,8 @@ Status values: `0` = Pending, `1` = Completed, `2` = Rejected.
 ## Work remaining
 
 - Extract the public output of proofs in the format used since November 2026.
+- Parse chunks and method-identifier updates. `parse_tapscript` always reads a
+  signature and a signer key, which these variants do not contain.
 - Add the storage layout of `BINSTProcess`, and discovery of instances from `BINSTProcessFactory`.
 - Correct the type for method identifiers.
 - Verify the signature on each payload against the published keys of the sequencer and the batch prover.
