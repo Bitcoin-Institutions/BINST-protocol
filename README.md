@@ -11,7 +11,7 @@ BINST records institutions and process definitions as Ordinals inscriptions on B
 | Crate | Purpose | Status |
 |---|---|---|
 | [`binst-inscription`](crates/binst-inscription/) | Parses envelopes and bodies, versions 0 and 1 | Implemented |
-| [`binst-btc`](crates/binst-btc/) | Builds commit and reveal transactions | Implemented, with the defect described below |
+| [`binst-btc`](crates/binst-btc/) | Builds commit and reveal transactions | Implemented |
 | [`binst-evm`](crates/binst-evm/) | Encodes contract calls; JSON-RPC client | Implemented for `BINSTProcess` and `BINSTProcessFactory` |
 | [`citrea-decoder`](crates/citrea-decoder/) | Parses Citrea's data in Bitcoin transactions | Commitments: implemented. Proofs: format used before November 2026 only |
 | [`binst-decoder`](crates/binst-decoder/) | Relates L2 state differences to contract fields; compiles spending policies | Implemented for the superseded contracts only |
@@ -21,7 +21,7 @@ BINST records institutions and process definitions as Ordinals inscriptions on B
 
 ## Known limitations
 
-1. **Position of the parent.** `binst-btc` on this branch spends the parent inscription as the second input of a child's reveal. When the reveal fee is 546 sat or more, the parent's satoshi falls into the fee and the institution is lost. The correction is commit `eefbd5b` on `wip/2026-10-local-work`. Do not use the version on `main` to publish a child at such a fee. This builder also signs the leaf with the admin key over a NUMS internal key, whereas `binst-next` uses a one-time key.
+1. **Layout of the commit.** `binst-btc` locks the commit output to the admin key in the script leaf, over a NUMS internal key, so the output can be spent only by its reveal. `binst-next` uses a one-time key instead. A child's reveal spends the parent first and returns its full value, so the fee cannot consume the parent.
 2. **Proof format.** Citrea replaced RISC Zero with SP1. On testnet, the last RISC Zero proofs are in Bitcoin block 161,766 (about 16 November 2026) and cover L2 blocks up to 33,985,925. `citrea-decoder` does not extract the output of proofs in the new format.
 3. **Contracts.** `binst-decoder` has storage layouts for `Institution`, `ProcessTemplate`, `ProcessInstance` and `BINSTDeployer`. It has none for `BINSTProcess`.
 4. **Chunks and method identifiers.** `citrea-decoder` expects a signature and a signer key in every transaction. Chunks and method-identifier updates have neither, so it does not parse them.
@@ -41,6 +41,28 @@ binst scan --citrea-rpc https://rpc.testnet.citrea.xyz --block 127747
 ```
 
 Each command accepts `--format json`.
+
+### `binst inscribe`
+
+```bash
+binst inscribe --file institution.json --private-key <testnet4 WIF or hex> --network testnet4
+```
+
+The command builds the commit and reveal transactions, signs them locally and broadcasts both through the mempool.space API. No local node is needed. Before broadcasting, it saves both signed transactions to `binst-inscribe-<commit txid>.json` in the system's temporary directory, so that a reveal that failed can be sent again.
+
+Limits:
+
+- **Test networks only** (`testnet4`, `signet`). A WIF key must match the network.
+- **No child inscriptions.** The option `--parent` is refused, because the signer handles a reveal with one input only. Definitions that are to be verified children must be published from `binst-next`.
+- **The key is an argument.** It is visible to other processes on the machine while the command runs. Use a throwaway key.
+
+## Demonstration (`demo.sh`)
+
+`./demo.sh` inscribes an institution and a process definition on testnet4 with `binst inscribe`, then creates and executes an instance on Citrea testnet with Foundry's `cast`. It asks for the keys at a hidden prompt, keeps its files in a temporary directory that it deletes on exit, and can run the L2 part alone.
+
+The definition names the institution in its body only. It is therefore a declared child and not a verified one.
+
+Requirements: `cargo`, `curl`, `jq`, `python3`, Foundry's `cast`, a funded testnet4 key and a Citrea testnet key.
 
 ## Metaprotocol
 
@@ -72,7 +94,7 @@ Schema and examples: [`schema/`](schema/).
 | `BINSTProcessFactory` | `0x6a1d2adbac8682773ed6700d2118c709c8ce5000` |
 | `BINSTProcess` | One per instance |
 
-The sources are in [`binst-pilot`](https://github.com/Bitcoin-Institutions/binst-pilot/tree/wip/2026-10-local-work/contracts/process), branch `wip/2026-10-local-work`. Any address may execute any step.
+The sources are in [`binst-pilot`](https://github.com/Bitcoin-Institutions/binst-pilot/tree/main/contracts/process). Any address may execute any step.
 
 ## Stages of an L2 transaction
 
@@ -89,7 +111,7 @@ cargo test --workspace
 cargo test --workspace -- --ignored     # queries Citrea testnet
 ```
 
-The source contains 120 tests, of which 4 require network access: `binst-decoder` 59, `binst-evm` 22, `binst-inscription` 21, `citrea-decoder` 7, `binst-btc` 6, `citrea-scanner` 5.
+The source contains 126 tests, of which 4 require network access: `binst-decoder` 59, `binst-evm` 22, `binst-inscription` 21, `citrea-decoder` 7, `binst-btc` 9, `citrea-scanner` 8.
 
 ## Documents
 

@@ -44,7 +44,7 @@ fn nums_internal_key() -> Result<UntweakedPublicKey, String> {
 /// * `change_address` — where to send inscription sat + change
 /// * `network` — Bitcoin network
 /// * `parent_inscription_id` — optional parent inscription ID for provenance linking
-/// * `parent_utxo` — optional parent UTXO to spend as reveal input 1
+/// * `parent_utxo` — optional parent UTXO, spent as reveal input 0 and returned in output 0
 pub fn build_commit_reveal(
     entity: &BinstEntity,
     admin_pubkey: &XOnlyPublicKey,
@@ -143,34 +143,48 @@ pub fn build_commit_reveal(
         output: commit_outputs,
     };
 
-    // 6. Build the reveal transaction
-    // Input 0: commit output (the Tapscript lockbox)
-    let mut reveal_inputs = vec![TxIn {
+    // 6. Build the reveal transaction.
+    // Ordinal theory assigns sats to outputs first-in-first-out and the fee is
+    // the tail of the last input, so the parent goes first:
+    //   without a parent: input 0 = commit (Tapscript lockbox), output 0 = new inscription;
+    //   with a parent:    input 0 = parent UTXO, output 0 = parent returned at full value
+    //                     (its sat keeps the same offset); input 1 = commit,
+    //                     output 1 = new inscription; the fee comes out of the commit.
+    // With the parent after the commit, its sat falls into the fee as soon as the
+    // fee exceeds 546 sats. ord still assigns the child ID `<reveal_txid>i0`.
+    let commit_input = TxIn {
         previous_output: OutPoint::new(commit_tx.compute_txid(), 0),
         script_sig: ScriptBuf::new(),
         sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
         witness: Witness::default(),
-    }];
+    };
 
-    // Output 0: inscription sat → change_address (discoverable by wallet)
-    let mut reveal_outputs = vec![TxOut {
+    // New inscription sat → change_address (discoverable by wallet)
+    let inscription_output = TxOut {
         value: Amount::from_sat(DUST_LIMIT),
         script_pubkey: change_address.script_pubkey(),
-    }];
+    };
 
-    // Input 1 + Output 1: parent UTXO pass-through (if present)
-    if let Some(parent) = parent_utxo {
-        reveal_inputs.push(TxIn {
-            previous_output: parent.outpoint,
-            script_sig: ScriptBuf::new(),
-            sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
-            witness: Witness::default(),
-        });
-        reveal_outputs.push(TxOut {
-            value: Amount::from_sat(DUST_LIMIT),
-            script_pubkey: change_address.script_pubkey(),
-        });
-    }
+    let (reveal_inputs, reveal_outputs) = match parent_utxo {
+        None => (vec![commit_input], vec![inscription_output]),
+        Some(parent) => {
+            let parent_input = TxIn {
+                previous_output: parent.outpoint,
+                script_sig: ScriptBuf::new(),
+                sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+                witness: Witness::default(),
+            };
+            // Same value as the parent UTXO, so every parent sat maps to output 0.
+            let parent_output = TxOut {
+                value: parent.amount,
+                script_pubkey: change_address.script_pubkey(),
+            };
+            (
+                vec![parent_input, commit_input],
+                vec![parent_output, inscription_output],
+            )
+        }
+    };
 
     let reveal_tx = Transaction {
         version: transaction::Version::TWO,
@@ -222,5 +236,111 @@ mod tests {
     fn nums_key_parses() {
         let key = nums_internal_key().unwrap();
         assert_eq!(hex::encode(key.serialize()), NUMS_POINT_HEX);
+    }
+
+    use binst_inscription::InstitutionBody;
+    use bitcoin::key::TweakedPublicKey;
+    use bitcoin::Txid;
+    use std::str::FromStr;
+
+    const ADMIN: &str = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+
+    fn wallet() -> (XOnlyPublicKey, Address) {
+        let pk = XOnlyPublicKey::from_str(ADMIN).unwrap();
+        let addr = Address::p2tr_tweaked(TweakedPublicKey::dangerous_assume_tweaked(pk), Network::Testnet4);
+        (pk, addr)
+    }
+
+    fn entity() -> BinstEntity {
+        BinstEntity::Institution(InstitutionBody {
+            v: 0,
+            name: "TestInst".into(),
+            admin: ADMIN.into(),
+            citrea_contract: None,
+            membership_rune: None,
+            description: None,
+            website: None,
+            vault: None,
+        })
+    }
+
+    fn utxo(txid_byte: char, sats: u64, addr: &Address) -> Utxo {
+        Utxo {
+            outpoint: OutPoint::new(Txid::from_str(&txid_byte.to_string().repeat(64)).unwrap(), 0),
+            amount: Amount::from_sat(sats),
+            script_pubkey: addr.script_pubkey(),
+        }
+    }
+
+    /// Ordinal theory: where the sat at `offset` (across all inputs, in order)
+    /// lands, first-in-first-out. `None` means it falls into the fee.
+    fn sat_destination(inputs: &[u64], outputs: &[u64], offset: u64) -> Option<(usize, u64)> {
+        let mut start = 0;
+        for (vout, &value) in outputs.iter().enumerate() {
+            if offset < start + value {
+                return Some((vout, offset - start));
+            }
+            start += value;
+        }
+        assert!(offset < inputs.iter().sum::<u64>(), "offset outside inputs");
+        None
+    }
+
+    #[test]
+    fn child_reveal_keeps_parent_sat_and_places_child_in_output_1() {
+        let (pk, addr) = wallet();
+        let parent_id = "2222222222222222222222222222222222222222222222222222222222222222i0";
+        for parent_value in [DUST_LIMIT, 10_000] {
+            let parent = utxo('2', parent_value, &addr);
+            for fee_rate in 1..=50 {
+                let plan = build_commit_reveal(
+                    &entity(), &pk, &[utxo('1', 1_000_000, &addr)], fee_rate, &addr,
+                    Network::Testnet4, Some(parent_id), Some(&parent),
+                )
+                .unwrap();
+                assert_eq!(plan.commit_input_index(), 1);
+                assert_eq!(plan.inscription_vout(), 1);
+
+                // Input values in the order the reveal actually spends them.
+                let commit_outpoint = OutPoint::new(plan.commit_tx.compute_txid(), 0);
+                let commit_value = plan.commit_tx.output[0].value.to_sat();
+                let inputs: Vec<u64> = plan.reveal_tx.input.iter()
+                    .map(|i| if i.previous_output == commit_outpoint { commit_value } else { parent_value })
+                    .collect();
+                let start_of = |op: OutPoint| -> u64 {
+                    let idx = plan.reveal_tx.input.iter().position(|i| i.previous_output == op).unwrap();
+                    inputs[..idx].iter().sum()
+                };
+                let outputs: Vec<u64> = plan.reveal_tx.output.iter().map(|o| o.value.to_sat()).collect();
+
+                for parent_offset in [0, parent_value / 2, parent_value - 1] {
+                    assert_eq!(
+                        sat_destination(&inputs, &outputs, start_of(parent.outpoint) + parent_offset),
+                        Some((0, parent_offset)),
+                        "parent sat at offset {parent_offset} must stay in output 0 \
+                         (parent {parent_value} sats, {fee_rate} sat/vB)"
+                    );
+                }
+                assert_eq!(
+                    sat_destination(&inputs, &outputs, start_of(commit_outpoint)),
+                    Some((1, 0)),
+                    "child must land on the first sat of output 1 ({fee_rate} sat/vB)"
+                );
+                assert_eq!(outputs[0], parent_value, "parent returned at full value");
+            }
+        }
+    }
+
+    #[test]
+    fn root_reveal_has_single_commit_input() {
+        let (pk, addr) = wallet();
+        let plan = build_commit_reveal(
+            &entity(), &pk, &[utxo('1', 200_000, &addr)], 2, &addr, Network::Testnet4, None, None,
+        )
+        .unwrap();
+        assert_eq!(plan.reveal_tx.input.len(), 1);
+        assert_eq!(plan.reveal_tx.input[0].previous_output.txid, plan.commit_tx.compute_txid());
+        assert_eq!(plan.commit_input_index(), 0);
+        assert_eq!(plan.inscription_vout(), 0);
     }
 }

@@ -25,8 +25,21 @@ pub struct InscriptionPlan {
     pub estimated_fee: u64,
     /// UTXOs selected for commit inputs.
     pub commit_utxos: Vec<Utxo>,
-    /// Optional parent UTXO (second input of reveal tx).
+    /// Optional parent UTXO, spent as the *first* input of the reveal tx and
+    /// returned at full value in its first output (see `build_commit_reveal`).
     pub parent_utxo: Option<Utxo>,
+}
+
+impl InscriptionPlan {
+    /// Reveal input index that spends the commit output (script path).
+    pub fn commit_input_index(&self) -> usize {
+        if self.parent_utxo.is_some() { 1 } else { 0 }
+    }
+
+    /// Reveal output index that receives the new inscription's sat.
+    pub fn inscription_vout(&self) -> u32 {
+        if self.parent_utxo.is_some() { 1 } else { 0 }
+    }
 }
 
 /// Result of a successful inscription broadcast.
