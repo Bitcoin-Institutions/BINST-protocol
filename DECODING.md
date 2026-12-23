@@ -5,11 +5,23 @@ inscriptions written into Bitcoin taproot script-path transactions. It covers th
 five transaction types, the wire format, and the practical steps for finding and
 decoding them.
 
-**Context:** This is the verification layer of the BINST protocol. For basic
-discovery of institutions, membership, and provenance, use Ordinals explorers
-and Rune indexers (see `conceptual.md`). This document covers the deeper layer:
-decoding Citrea's ZK batch proofs and state diffs from raw Bitcoin witness data,
-which requires a Bitcoin full node and our `taproot-reader` tool.
+**Context.** To find institutions and definitions, use an Ordinals index (see
+`conceptual.md`). This document concerns the data that Citrea publishes to
+Bitcoin: commitments, proofs and state differences.
+
+**Scope and limits, as of 23 December 2026.**
+
+- The tools parse the data. They verify neither the validity proofs nor the
+  signatures on the payloads.
+- Citrea replaced the RISC Zero proof system with SP1 at testnet L2 height
+  34,143,000 (about 19 November 2026) and changed the format of the published
+  proof. `citrea-decoder` extracts the output of proofs in the earlier format
+  only. Sequencer commitments are unaffected.
+- `binst-decoder` contains the storage layouts of the superseded contracts
+  (`BINSTDeployer`, `Institution`, `ProcessTemplate`, `ProcessInstance`) and
+  none for `BINSTProcess`.
+- The authoritative description of the format is Citrea's
+  [`docs/da.md`](https://github.com/chainwayxyz/citrea/blob/nightly/docs/da.md).
 
 ## Goals
 
@@ -37,13 +49,13 @@ Citrea serializes a top-level Borsh enum called `DataOnDa` and places it inside 
    - Chunks are referenced from an Aggregate entry and reassembled off-chain by the client.
 
 4. **BatchProofMethodId** (variant 3)
-   - Security-council / method-ID metadata plus signatures. Stored as `BatchProofMethodId(BatchProofMethodIdData)` where `BatchProofMethodIdData` contains a `method_id`, a vector of signatures, and public keys.
+   - Security-council / method-ID metadata plus signatures. Citrea's current format contains a method identifier, an activation height and three signatures, each with the index of its signer in a council of five. The type `BatchProofMethodIdData` in this repository has different fields and does not match it.
 
 5. **SequencerCommitment** (variant 4)
    - The most common type: a compact commitment posted by the sequencer that anchors an L2 batch to Bitcoin.
    - Stored as `SequencerCommitment { merkle_root: [u8;32], index: u32, l2_end_block_number: u64 }`.
 
-Note: Borsh uses a 1-byte discriminant for enum variants in this encoding (empirically verified). That first byte inside the Borsh payload identifies the variant (0..4).
+Note: Borsh encodes the variant in one byte. That first byte inside the Borsh payload identifies the variant (0..4).
 
 ---
 
@@ -83,18 +95,14 @@ Why a nonce? the tapscript witness affects the transaction witness and thus the 
 
 ---
 
-## When and why to use a full Bitcoin node
+## When a full Bitcoin node is needed
 
-**A full node is NOT required for basic BINST entity discovery.** Institutions,
-membership, and provenance are represented as Ordinals inscriptions and Rune
-balances, discoverable through standard explorers and wallets (see `conceptual.md`
-and `BITCOIN-IDENTITY.md`).
+A Bitcoin full node is needed to read Citrea's data without relying on another
+party. It is not sufficient to verify the L2's state transitions: Bitcoin nodes
+do not check the proofs. That requires Citrea's own full node software, or a
+verifier that these tools do not contain.
 
-**A full node IS required for ZK verification** — independently confirming that
-Citrea's state transitions were computed correctly by decoding batch proofs from
-raw witness data. This is the trustless verification tier.
-
-When running this verification tier, a full node provides:
+A local node provides:
 
 - **Full witness data access.** Batch proofs live inside taproot witness fields.
   Many public APIs strip or truncate witness data.
@@ -114,7 +122,7 @@ When running this verification tier, a full node provides:
 
 ## Practical procedure to find and decode Citrea inscriptions
 
-This section gives a step-by-step operational flow. See `taproot-reader/crates/cli/src/main.rs` and `taproot-reader/crates/citrea-decoder/src/parser.rs` for a production implementation.
+This section gives a step-by-step operational flow. See `crates/cli/src/main.rs` and `crates/citrea-decoder/src/parser.rs` for a production implementation.
 
 ### 1) Choose a scanning strategy
 
@@ -147,8 +155,8 @@ Walk the pushdata opcodes in the order described in the [tapscript layout](#how-
 
 ### 7) Map decoded payloads to protocol events and entities
 
-- SequencerCommitment -> a new L2 batch has been finalized up to `l2_end_block_number`. The `index` (monotonic) and `merkle_root` can be used to anchor or verify L2 state.
-- Complete -> a ZK batch proof was posted; clients can download and verify the proof to confirm correctness of a prior batch.
+- SequencerCommitment -> the sequencer has committed to the L2 blocks up to `l2_end_block_number`. This fixes their order and content. It does not prove their validity. The `index` (monotonic) and `merkle_root` can be used to anchor or verify L2 state.
+- Complete -> a ZK batch proof was posted; a client with a verifier can check the correctness of the batch. These tools do not contain one.
 - Aggregate + Chunk -> reassembly instructions and data for large proofs. Use referenced `txid/wtxid` values to fetch the chunk transactions and reconstruct the full proof.
 - BatchProofMethodId -> security council / method-id update: verify listed signatures against known signers if required by your governance.
 
@@ -170,16 +178,16 @@ bitcoin-cli -conf=$HOME/.bitcoin/bitcoin-testnet4.conf getblock <blockhash> 2
 bitcoin-cli -conf=$HOME/.bitcoin/bitcoin-testnet4.conf getrawtransaction <txid> true
 ```
 
-We provide a convenience CLI to automate the scanning/decoding: `taproot-reader/crates/cli/` (`citrea-scanner`). Example usage:
+We provide a convenience CLI to automate the scanning/decoding: `crates/cli/` (command `binst scan`). Example usage:
 
 ### Bitcoin Core mode (local full node)
 
 ```bash
 # Scan a single block (uses cookie auth by default)
-cargo run --bin citrea-scanner -- --block 127600
+cargo run --bin binst -- scan --block 127600
 
 # Scan a range with explicit auth
-cargo run --bin citrea-scanner -- --from 127600 --to 127761 --format json \
+cargo run --bin binst -- scan --from 127600 --to 127761 --format json \
   --rpc-user <user> --rpc-pass <pass>
 ```
 
@@ -187,14 +195,14 @@ cargo run --bin citrea-scanner -- --from 127600 --to 127761 --format json \
 
 ```bash
 # Query batch proofs directly from Citrea, with auto-discovery of BINST contracts
-cargo run --bin citrea-scanner -- \
+cargo run --bin binst -- scan \
   --citrea-rpc https://rpc.testnet.citrea.xyz \
   --discover \
   --deployer 0xd0abca83bd52949fcf741d6da0289c5ec7235aaf \
   --block 127848
 
 # Manual contract addresses (skip discovery)
-cargo run --bin citrea-scanner -- \
+cargo run --bin binst -- scan \
   --citrea-rpc https://rpc.testnet.citrea.xyz \
   --deployer 0x... --template 0x... --instance 0x... \
   --from 127840 --to 127850
@@ -211,7 +219,7 @@ Once BINST storage slot changes are identified in a state diff, the raw hex
 values are decoded into human-readable form by the `value` module in
 `binst-decoder`.
 
-### Citrea little-endian word order (key discovery)
+### Little-endian word order
 
 **Citrea / Sovereign SDK stores EVM storage values in little-endian word
 order.** The entire 32-byte slot value is byte-reversed compared to the
@@ -293,35 +301,25 @@ Status values: `0` = Pending, `1` = Completed, `2` = Rejected.
 
 ## Links to the implementation in this repository
 
-- Taproot scanner CLI: `taproot-reader/crates/cli/src/main.rs` — scanning strategy, RPC usage, wtxid computation, extraction and printing.
-- Parser and types: `taproot-reader/crates/citrea-decoder/src/parser.rs` and `taproot-reader/crates/citrea-decoder/src/types.rs` — precise tapscript parser and Borsh type definitions.
+- Taproot scanner CLI: `crates/cli/src/main.rs` — scanning strategy, RPC usage, wtxid computation, extraction and printing.
+- Parser and types: `crates/citrea-decoder/src/parser.rs` and `crates/citrea-decoder/src/types.rs` — precise tapscript parser and Borsh type definitions.
 
 ---
 
-## Recommended next steps / improvements
+## Work remaining
 
-- Add unit tests for each `DataOnDa` variant using crafted Borsh payloads.
-
-- Add fuzz tests for the tapscript parser to ensure robust handling of malformed pushdata.
-
-- Add a reassembly helper for `Aggregate` + `Chunk` flow: given an `Aggregate` record, fetch and verify all referenced chunk transactions and reassemble the proof.
-
-- Export a WASM build of `citrea-decoder` so a lightweight indexer (browser or edge) can decode batch proofs without running a full node.
-
-- ~~Implement a state-diff parser for `Complete` batch proofs — extracting `(contract, slot, old_value, new_value)` tuples from the raw proof bytes.~~ **Done** — `binst-decoder` crate decodes JMT keys, builds forward-hash lookup tables, and maps state diffs to BINST slots.
-
-- ~~Integrate with the `binst-decoder` crate to map decoded state diffs to BINST protocol entities (institutions, templates, instances).~~ **Done** — `map_state_diff()` identifies BINST changes; `--discover` auto-discovers all contract addresses from the deployer.
-
-- ~~Add human-readable value decoding for state diff values (addresses, integers, booleans, strings, packed structs).~~ **Done** — `value.rs` module decodes raw Citrea LE storage values to human-readable form. Key finding: Citrea stores EVM slot values in little-endian word order (entire 32-byte word byte-reversed). Verified against real block 127848.
-
-Note: this document covers the verification tier only. For the entity identity
-and membership layers (Ordinals + Runes), see `BITCOIN-IDENTITY.md`.
+- Extract the public output of proofs in the format used since November 2026.
+- Add the storage layout of `BINSTProcess`, and discovery of instances from `BINSTProcessFactory`.
+- Correct the type for method identifiers.
+- Verify the signature on each payload against the published keys of the sequencer and the batch prover.
+- Reassemble `Aggregate` and `Chunk` transactions.
+- Add tests for each variant, and fuzz tests for the script parser.
 
 ---
 
-## Short checklist — scanning safety
+## Operating a scanner
 
-- [x] Use a local Bitcoin Core with `txindex=1` (optional) if you need historical getrawtransaction access.
-- [x] Prefer cookie or env-var auth to avoid exposing RPC credentials in code or CLI history.
-- [ ] Keep a tip cursor and checkpoint last-scanned block to avoid re-scanning.
-- [ ] Rate-limit parallel RPC requests to avoid overloading the node.
+- Use a local Bitcoin Core with `txindex=1` (optional) if you need historical getrawtransaction access.
+- Prefer cookie or env-var auth to avoid exposing RPC credentials in code or CLI history.
+- Keep a tip cursor and checkpoint last-scanned block to avoid re-scanning.
+- Rate-limit parallel RPC requests to avoid overloading the node.

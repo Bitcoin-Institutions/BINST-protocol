@@ -7,37 +7,55 @@ JSON schema for Ordinals inscriptions with `metaprotocol: "binst"`.
 Every BINST inscription uses the Ordinals envelope:
 - **Content type** (tag 1) = `application/json`
 - **Metaprotocol** (tag 7) = `binst`
-- **Parent** (tag 3) = parent inscription ID (provenance chain)
-- **Metadata** (tag 5) = optional CBOR-encoded metadata
+- **Parent** (tag 3) = parent inscription ID, for children only
+- **Metadata** (tag 5) = optional CBOR-encoded metadata. No BINST tool writes it
 - **Body** = JSON matching this schema
 
 ## Entity types
 
-| Type | Parent requirement | Purpose |
-|---|---|---|
-| `institution` | BINST root inscription | Institution identity and metadata |
-| `process_template` | Institution inscription | Immutable process blueprint |
-| `process_instance` | Process template inscription | Running execution of a template |
-| `step_execution` | Process instance inscription | Record of a step execution (optional) |
-| `state_digest` | Institution inscription | Periodic index linking activity to Bitcoin DA |
+| Type | Parent | Purpose | Status |
+|---|---|---|---|
+| `institution` | None | Identity and description of an institution | In use |
+| `process_template` | Institution | Ordered steps of a procedure | Version 0 in use; version 1 experimental |
+| `process_instance` | Process template | Record of an execution | Specified, not used |
+| `step_execution` | Process instance | Record of a step | Specified, not used |
+| `state_digest` | Institution | Index of L2 activity over a range of blocks | Specified, not used |
 
-## Provenance hierarchy
+In the pilot, executions are recorded by contracts on the L2. No tool inscribes
+the last three types.
+
+## Hierarchy
 
 ```
-BINST Root (metaprotocol: "binst", type: not set — just the root)
- └─ institution (child of root)
-     ├─ process_template (child of institution)
-     │   └─ process_instance (child of template)
-     │       └─ step_execution (child of instance)
-     └─ state_digest (child of institution)
-         └─ prev_digest → previous state_digest (linked list)
+institution                      no parent
+ ├─ process_template             child of the institution
+ │   └─ process_instance         child of the template
+ │       └─ step_execution       child of the instance
+ └─ state_digest                 child of the institution
+     └─ prev_digest              refers to the previous digest
 ```
+
+There is no inscription above the institution. Earlier versions of this file
+described a common BINST root, which was not implemented.
+
+## Remarks on fields
+
+- `admin` declares a key at creation. It is not proved by the inscription, and it
+  does not change when the institution is transferred. The controlling key is
+  that of the output which carries the inscription.
+- `citrea_contract` refers to the superseded contracts that represented
+  institutions and templates on the L2.
+- `membership_rune` belongs to an earlier design. No tool sets it.
+- **Known discrepancy.** binst-next writes a field `vault` in the body of an
+  institution. The schema does not define it and sets
+  `additionalProperties: false`, so such bodies fail validation. The parser in
+  `binst-inscription` accepts them. The resolution is an open question.
 
 ## Schema version
 
-`"v": 0` — pilot / testnet4. Breaking changes increment the version.
+`"v": 0`: pilot on testnet4. A change that would mislead an existing reader increments the version.
 
-`"v": 1` — **process templates only** (`$defs/process_template_v1`), for
+`"v": 1`: **process templates only** (`$defs/process_template_v1`), for
 templates whose steps cite the BINST step catalog (`binst-steps@1`, defined in
 `Bitcoin-Institutions/binst-next`: `STEPS-CATALOG.md` and
 `assets/steps-catalog.v1.json`). Every other entity type is still v0 only, and
@@ -48,9 +66,9 @@ A v1 template:
 
 - cites the catalog as `catalog: { "id": "binst-steps@1", "sha256": "<hex>" }`
   (required; see below);
-- has steps that are either **catalog steps** — `name`, `action_type`, `step`
-  (type ID such as `nostr.zap@1`), `role` (slug), and `params` (object; may be
-  left out when the type has none) — or **plain steps** with only `name` and
+- has steps that are either **catalog steps**, with `name`, `action_type`, `step`
+  (type ID such as `nostr.zap@1`), `role` (slug) and `params` (object; may be
+  left out when the type has none), or **plain steps** with only `name` and
   `action_type`, as in v0;
 - has at least one catalog step (otherwise it is a v0 template);
 - keeps `name` and a v0 `action_type` on every step, so v0 readers still show
