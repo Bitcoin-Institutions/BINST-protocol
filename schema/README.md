@@ -20,6 +20,7 @@ Every BINST inscription uses the Ordinals envelope:
 | `process_instance` | Process template inscription | Running execution of a template |
 | `step_execution` | Process instance inscription | Record of a step execution (optional) |
 | `state_digest` | Institution inscription | Periodic index linking activity to Bitcoin DA |
+| `l2_registration` (proposed) | Process instance inscription | Names the one L2 contract that may write to the instance |
 
 ## Provenance hierarchy
 
@@ -28,7 +29,8 @@ BINST Root (metaprotocol: "binst", type: not set — just the root)
  └─ institution (child of root)
      ├─ process_template (child of institution)
      │   └─ process_instance (child of template)
-     │       └─ step_execution (child of instance)
+     │       ├─ step_execution (child of instance)
+     │       └─ l2_registration (child of instance, one per turn)
      └─ state_digest (child of institution)
          └─ prev_digest → previous state_digest (linked list)
 ```
@@ -81,6 +83,48 @@ because an inscription cannot change but the catalog file still can, and
   by early binst-next builds still load, but the schema rejects it: nothing
   should be inscribed in that form.
 
+## L2 registration (proposed)
+
+An instance can run on several L2s, one at a time. Each change of chain is one
+`l2_registration`, a child of the instance inscription.
+
+The **seal** is the Bitcoin output that holds the instance inscription. The
+transaction that reveals a registration must:
+
+1. spend the seal;
+2. return the instance inscription at **output 0**, which becomes the new seal;
+3. carry exactly one output with the script `6a24424e5331` + digest
+   (OP_RETURN, 36 bytes: `BNS1` and the 32-byte digest).
+
+An output can be spent once, so there can be only one registration per turn. A
+seal spent without step 3 means that nobody holds the turn. The digest sits in a
+plain output because an L2 contract can check a transaction without its witness
+data, but cannot see the inscription body.
+
+The digest is SHA-256 over the ABI encoding of these static values, in order:
+
+| # | Value | From |
+|---|---|---|
+| 1 | `bytes32` | `sha256("BINST/registration/v1")` |
+| 2 | `bytes32` | `sha256(instance)`, over the ID as text |
+| 3 | `uint64` | `turn` |
+| 4 | `bytes32` | `sha256(abi.encode(sha256("BINST/chain/v1"), uint256 chainId, l2_genesis))` |
+| 5 | `bytes32` | `sha256(bitcoin)` as text, or `sha256(bitcoin + "\|" + signet_challenge)` |
+| 6 | `bytes32` | `contract`, left-padded to 32 bytes |
+| 7 | `bytes32` | `code_hash` |
+| 8 | `bytes32` | `steps_hash` |
+| 9 | `uint64` | `from_step` |
+| 10 | `uint64` | `seq` |
+| 11 | `bytes32` | `head` |
+| 12 | `bytes32` | `prev`, or zero on turn 1 |
+
+`examples/l2_registration.json` must give
+`a97987202101a52b55acefb229cca0f8723c4e5d6c9106398b2e49232d7c9c15`.
+
+The contracts, the reference code and the tests are in `binst-pilot`
+(`contracts/multichain/`, `MULTICHAIN.md`). The Rust types in
+`binst-inscription` do not read this type yet.
+
 ## Files
 
 - `binst-metaprotocol.json` — JSON Schema (2020-12)
@@ -89,6 +133,7 @@ because an inscription cannot change but the catalog file still can, and
 - `examples/process_template_v1.json` — example v1 process template (catalog steps)
 - `examples/process_instance.json` — example process instance
 - `examples/step_execution.json` — example step execution
+- `examples/l2_registration.json` — example L2 registration (proposed)
 - `examples/state_digest.json` — example state digest (DA index)
 
 ## Validating

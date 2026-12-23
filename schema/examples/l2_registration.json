@@ -1,0 +1,16 @@
+{
+  "v": 0,
+  "type": "l2_registration",
+  "instance": "07658e60f63ffcbb64acdd72dc15f286f43234f7c9dbacc0c2acd180b89aabcbi0",
+  "turn": 2,
+  "chain": "eip155:30",
+  "l2_genesis": "a3bb16386ef8fcc279ff3d928cd92f4895a80f8bcf7c5a37b7907d617f2b09f4",
+  "bitcoin": "bip122:000000000019d6689c085ae165831e93",
+  "contract": "0x9876543210fedcba9876543210fedcba98765432",
+  "code_hash": "f86893759d24c61687dcf6657546a0bd841307bdac3bf8789d3b1cf01f63a5c8",
+  "steps_hash": "e3c4650e61b123bd7abd150784cf7c3270faaea7efe18519696668a3cc99244d",
+  "from_step": 1,
+  "seq": 1,
+  "head": "f457907de95b77f1fa8dced5117e30db54f8596b71a4251154f076864abdaa17",
+  "prev": "e3d4633c6e5aba9f3c9c798bcbe931a571315e05e88796d710426952e2a91bb5"
+}

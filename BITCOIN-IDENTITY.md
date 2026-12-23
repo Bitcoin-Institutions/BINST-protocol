@@ -712,6 +712,12 @@ institution is UNANCHORED (see "Institution anchoring lifecycle" above).
 
 ### Cross-chain state synchronization
 
+> **Status, December 2026.** Nothing in this section is built except the
+> proposal at its end. The list of networks below is out of date: LayerZero has
+> dropped BOB, Bitlayer, Merlin and Goat, does not list BEVM, and no longer
+> serves testnets for Citrea or Rootstock. Of the networks named here, Rootstock
+> and Hemi remain on its mainnet list.
+
 BINST institutions can be **omnipresent across multiple L2s** simultaneously,
 not just portable between them. This uses a dual-channel sync model:
 
@@ -764,6 +770,23 @@ the step state from Bitcoin DA. No mutation, no conflict.
 - Mirrors are **convenience, not consensus** — any L2 can independently
   verify the inscription on Bitcoin
 - If LayerZero goes down, institutions still function on their home L2
+
+#### Proposal: one writer per turn, named by Bitcoin
+
+This would replace the single-home-chain rule above. It is not adopted yet.
+
+- An instance has one contract per L2. Bitcoin names the one that may write, with
+  an `l2_registration` that spends the output holding the instance inscription.
+  The output can be spent once, so two L2s cannot both be named for a turn.
+- Every step is signed by the key that the step names, for one chain, one turn
+  and one position. The signature is useless anywhere else.
+- The other contracts are read-only mirrors. They take updates signed by the
+  institution, so no messaging service is needed. LayerZero or Hyperlane can be
+  added later for readers who want independent verifiers.
+- Identity and membership are not mirrored. They already live on Bitcoin.
+
+Format: [`schema/README.md`](schema/README.md#l2-registration-proposed).
+Contracts, tests and limits: `binst-pilot`, `MULTICHAIN.md`.
 
 ### Adding a member
 

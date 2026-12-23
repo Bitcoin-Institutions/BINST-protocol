@@ -13,7 +13,7 @@
     },
     "type": {
       "type": "string",
-      "enum": ["institution", "process_template", "process_instance", "step_execution", "state_digest"],
+      "enum": ["institution", "process_template", "process_instance", "step_execution", "state_digest", "l2_registration"],
       "description": "The BINST entity type this inscription represents."
     }
   },
@@ -24,10 +24,16 @@
     { "$ref": "#/$defs/process_template_v1" },
     { "$ref": "#/$defs/process_instance" },
     { "$ref": "#/$defs/step_execution" },
-    { "$ref": "#/$defs/state_digest" }
+    { "$ref": "#/$defs/state_digest" },
+    { "$ref": "#/$defs/l2_registration" }
   ],
 
   "$defs": {
+    "hex32": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "32 bytes, lowercase hex, no prefix."
+    },
     "hex_address": {
       "type": "string",
       "pattern": "^0x[0-9a-fA-F]{40}$",
@@ -269,7 +275,7 @@
         },
         "citrea_contract": {
           "$ref": "#/$defs/hex_address",
-          "description": "Citrea ProcessInstance.sol contract address."
+          "description": "Legacy: one Citrea contract address, with no chain. Instances that can run on several L2s leave it out and use `l2_registration`."
         }
       },
       "additionalProperties": false
@@ -433,6 +439,78 @@
           "description": "Inscription ID of the previous state_digest for this institution. Forms a linked list of digests, enabling efficient catch-up."
         }
       },
+      "additionalProperties": false
+    },
+
+    "l2_registration": {
+      "type": "object",
+      "required": ["v", "type", "instance", "turn", "chain", "l2_genesis", "bitcoin", "contract", "code_hash", "steps_hash", "from_step", "seq", "head"],
+      "description": "PROPOSED. Names the one L2 contract that may write to a process instance from now on. Parent inscription MUST be the process_instance inscription, and the revealing transaction MUST return that parent at output 0 and carry the record's digest in an OP_RETURN (see schema/README.md).",
+      "properties": {
+        "v": { "const": 0 },
+        "type": { "const": "l2_registration" },
+        "instance": {
+          "$ref": "#/$defs/inscription_id",
+          "description": "Inscription ID of the process instance. Must match the Ordinals parent tag."
+        },
+        "turn": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "1 for the first registration, then one more each time."
+        },
+        "chain": {
+          "type": "string",
+          "pattern": "^eip155:[1-9][0-9]*$",
+          "description": "CAIP-2 ID of the L2. EVM chains only until another contract exists."
+        },
+        "l2_genesis": {
+          "$ref": "#/$defs/hex32",
+          "description": "Genesis block hash of the L2. Tells apart two networks that reuse a chain ID."
+        },
+        "bitcoin": {
+          "type": "string",
+          "pattern": "^bip122:[0-9a-f]{32}$",
+          "description": "CAIP-2 ID of the Bitcoin network."
+        },
+        "signet_challenge": {
+          "type": "string",
+          "pattern": "^([0-9a-f]{2})+$",
+          "description": "Signets only: the challenge script. All signets share one genesis block."
+        },
+        "contract": {
+          "$ref": "#/$defs/hex_address",
+          "description": "The contract that may write."
+        },
+        "code_hash": {
+          "$ref": "#/$defs/hex32",
+          "description": "Keccak-256 of the contract's deployed code."
+        },
+        "steps_hash": {
+          "$ref": "#/$defs/hex32",
+          "description": "Hash of the step list held by the contract."
+        },
+        "from_step": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "First step this contract may run."
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Results recorded so far, rejections included."
+        },
+        "head": {
+          "$ref": "#/$defs/hex32",
+          "description": "Hash of the whole history up to here."
+        },
+        "prev": {
+          "$ref": "#/$defs/hex32",
+          "description": "Digest of the previous registration. Absent on turn 1, required after it."
+        }
+      },
+      "if": { "properties": { "turn": { "const": 1 } } },
+      "then": { "not": { "required": ["prev"] } },
+      "else": { "required": ["prev"] },
       "additionalProperties": false
     }
   }
