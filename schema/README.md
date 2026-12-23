@@ -7,39 +7,58 @@ JSON schema for Ordinals inscriptions with `metaprotocol: "binst"`.
 Every BINST inscription uses the Ordinals envelope:
 - **Content type** (tag 1) = `application/json`
 - **Metaprotocol** (tag 7) = `binst`
-- **Parent** (tag 3) = parent inscription ID (provenance chain)
-- **Metadata** (tag 5) = optional CBOR-encoded metadata
+- **Parent** (tag 3) = parent inscription ID, for children only
+- **Metadata** (tag 5) = optional CBOR-encoded metadata. No BINST tool writes it
 - **Body** = JSON matching this schema
 
 ## Entity types
 
-| Type | Parent requirement | Purpose |
-|---|---|---|
-| `institution` | BINST root inscription | Institution identity and metadata |
-| `process_template` | Institution inscription | Immutable process blueprint |
-| `process_instance` | Process template inscription | Running execution of a template |
-| `step_execution` | Process instance inscription | Record of a step execution (optional) |
-| `state_digest` | Institution inscription | Periodic index linking activity to Bitcoin DA |
-| `l2_registration` (proposed) | Process instance inscription | Names the one L2 contract that may write to the instance |
+| Type | Parent | Purpose | Status |
+|---|---|---|---|
+| `institution` | None | Identity and description of an institution | In use |
+| `process_template` | Institution | Ordered steps of a procedure | Version 0 in use; version 1 experimental |
+| `process_instance` | Process template | Record of an execution | Specified, not used |
+| `step_execution` | Process instance | Record of a step | Specified, not used |
+| `state_digest` | Institution | Index of L2 activity over a range of blocks | Specified, not used |
+| `l2_registration` | Process instance | The L2 contract that may write to an instance | Proposed, not adopted |
 
-## Provenance hierarchy
+In the pilot, executions are recorded by contracts on the L2. The last
+four types are not used. A script in `binst-pilot` can print the `ord` command
+for a `process_instance`.
+
+## Hierarchy
 
 ```
-BINST Root (metaprotocol: "binst", type: not set — just the root)
- └─ institution (child of root)
-     ├─ process_template (child of institution)
-     │   └─ process_instance (child of template)
-     │       ├─ step_execution (child of instance)
-     │       └─ l2_registration (child of instance, one per turn)
-     └─ state_digest (child of institution)
-         └─ prev_digest → previous state_digest (linked list)
+institution                      no parent
+ ├─ process_template             child of the institution
+ │   └─ process_instance         child of the template
+ │       ├─ step_execution       child of the instance
+ │       └─ l2_registration      child of the instance, one per turn (proposed)
+ └─ state_digest                 child of the institution
+     └─ prev_digest              refers to the previous digest
 ```
+
+There is no inscription above the institution. Earlier versions of this file
+described a common BINST root, which was not implemented.
+
+## Remarks on fields
+
+- `admin` declares a key at creation. It is not proved by the inscription, and it
+  does not change when the institution is transferred. The controlling key is
+  that of the output which carries the inscription.
+- `citrea_contract` refers to the superseded contracts that represented
+  institutions and templates on the L2.
+- `membership_rune` belongs to an earlier design. No tool sets it.
+- **Known discrepancy.** binst-next writes a field `vault` in the body of an
+  institution. The schema does not define it and sets
+  `additionalProperties: false`, so such bodies fail validation. The parser in
+  `binst-inscription` accepts them. The resolution is an open question.
 
 ## Schema version
 
-`"v": 0` — pilot / testnet4. Breaking changes increment the version.
+`"v": 0`: pilot on testnet4. A change that would mislead an existing reader increments the version.
 
-`"v": 1` — **process templates only** (`$defs/process_template_v1`), for
+`"v": 1`: **process templates only** (`$defs/process_template_v1`), for
 templates whose steps cite the BINST step catalog (`binst-steps@1`, defined in
 `Bitcoin-Institutions/binst-next`: `STEPS-CATALOG.md` and
 `assets/steps-catalog.v1.json`). Every other entity type is still v0 only, and
@@ -50,9 +69,9 @@ A v1 template:
 
 - cites the catalog as `catalog: { "id": "binst-steps@1", "sha256": "<hex>" }`
   (required; see below);
-- has steps that are either **catalog steps** — `name`, `action_type`, `step`
-  (type ID such as `nostr.zap@1`), `role` (slug), and `params` (object; may be
-  left out when the type has none) — or **plain steps** with only `name` and
+- has steps that are either **catalog steps**, with `name`, `action_type`, `step`
+  (type ID such as `nostr.zap@1`), `role` (slug) and `params` (object; may be
+  left out when the type has none), or **plain steps** with only `name` and
   `action_type`, as in v0;
 - has at least one catalog step (otherwise it is a v0 template);
 - keeps `name` and a v0 `action_type` on every step, so v0 readers still show
@@ -83,23 +102,25 @@ because an inscription cannot change but the catalog file still can, and
   by early binst-next builds still load, but the schema rejects it: nothing
   should be inscribed in that form.
 
-## L2 registration (proposed)
+## L2 registration (proposed, not adopted)
 
-An instance can run on several L2s, one at a time. Each change of chain is one
-`l2_registration`, a child of the instance inscription.
+`l2_registration` names the one L2 contract that may write to an instance. It
+would allow an instance to run on several L2s, one at a time. Each change of
+network is one registration, a child of the instance's inscription. It therefore
+requires a `process_instance` inscription, which no tool creates today.
 
-The **seal** is the Bitcoin output that holds the instance inscription. The
-transaction that reveals a registration must:
+The *seal* is the output that carries the instance's inscription. The transaction
+that reveals a registration must:
 
 1. spend the seal;
-2. return the instance inscription at **output 0**, which becomes the new seal;
-3. carry exactly one output with the script `6a24424e5331` + digest
-   (OP_RETURN, 36 bytes: `BNS1` and the 32-byte digest).
+2. return the instance's inscription at **output 0**, which becomes the new seal;
+3. contain exactly one output with the script `6a24424e5331` followed by the
+   digest (OP_RETURN, 36 bytes: `BNS1` and the 32-byte digest).
 
-An output can be spent once, so there can be only one registration per turn. A
-seal spent without step 3 means that nobody holds the turn. The digest sits in a
-plain output because an L2 contract can check a transaction without its witness
-data, but cannot see the inscription body.
+An output can be spent once, so at most one registration exists for each turn. If
+the seal is spent without condition 3, no network holds the turn. The digest is
+in a plain output because an L2 contract can check a transaction without its
+witness data, where the body of the inscription is.
 
 The digest is SHA-256 over the ABI encoding of these static values, in order:
 
@@ -121,9 +142,9 @@ The digest is SHA-256 over the ABI encoding of these static values, in order:
 `examples/l2_registration.json` must give
 `a97987202101a52b55acefb229cca0f8723c4e5d6c9106398b2e49232d7c9c15`.
 
-The contracts, the reference code and the tests are in `binst-pilot`
-(`contracts/multichain/`, `MULTICHAIN.md`). The Rust types in
-`binst-inscription` do not read this type yet.
+The contracts, reference code and tests are on the branch
+`feat/l2-registration-handover` of `binst-pilot` (`MULTICHAIN.md`). The types in
+`binst-inscription` do not include this type.
 
 ## Files
 

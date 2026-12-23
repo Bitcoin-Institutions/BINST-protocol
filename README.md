@@ -1,192 +1,127 @@
 # BINST Protocol
 
-**Bitcoin-native institutional identity and process execution.**
+Rust implementation of the BINST metaprotocol: the JSON Schema of its inscriptions, parsers for Bitcoin and Citrea data, encoders for the contracts, and a command-line tool.
 
-BINST is a metaprotocol that anchors institutional identity on Bitcoin (via Ordinals inscriptions) and executes business processes on EVM rollups (Citrea), with full Bitcoin settlement finality.
+BINST records institutions and process definitions as Ordinals inscriptions on Bitcoin, and the execution of processes in contracts on an L2 (currently Citrea testnet). The [book](https://bitcoin-institutions.github.io/binst-pilot-docs/) describes the protocol, its assumptions and its limitations.
 
-This repository is the core Rust workspace — 6 crates covering the entire protocol stack from raw Bitcoin witness parsing to EVM ABI encoding and a sovereign CLI toolkit.
-
-## Architecture
-
-```
-Bitcoin L1 (Testnet4)                    Citrea L2 (Testnet, chain 5115)
-┌─────────────────────┐                  ┌──────────────────────────┐
-│  Ordinals Inscriptions │                │  BINSTProcessFactory     │
-│  ┌─────────────────┐  │                │  ├── createInstance()    │
-│  │ Institution      │  │   anchor       │  └── getTemplateInstances()│
-│  │  └─ ProcessTemplate│◄──────────────►│  BINSTProcess            │
-│  │      └─ children │  │  inscription   │  ├── executeStep()      │
-│  └─────────────────┘  │  ID            │  ├── currentStepIndex()  │
-│                        │                │  └── completed()         │
-│  Commit → Reveal PSBT  │                │                          │
-│  Mempool.space API     │                │  Sequencer → Committed   │
-└─────────────────────┘                  │  → ZK Proven on Bitcoin  │
-                                          └──────────────────────────┘
-```
-
-**Design principle: Thin L2, Fat L1.** Bitcoin is the source of truth for identity (institutions) and definitions (process templates). The L2 only holds execution state. This enables cross-chain migration — a partially-executed process can move between L2s carrying only its template inscription ID.
+**Pilot software for test networks. Not audited.**
 
 ## Crates
 
-| Crate | Description | `no_std` | WASM |
-|---|---|---|---|
-| [`binst-inscription`](crates/binst-inscription/) | Ordinals envelope parser for the `binst` metaprotocol | ✅ | ✅ |
-| [`binst-decoder`](crates/binst-decoder/) | Map Citrea DA state diffs → protocol entities; miniscript vault | ✅* | ✅ |
-| [`binst-evm`](crates/binst-evm/) | ABI encoding/decoding + JSON-RPC client for BINST contracts | ✅ | ✅ |
-| [`binst-btc`](crates/binst-btc/) | Bitcoin inscription pipeline — PSBT construction, broadcast | ✅ | ✅ |
-| [`citrea-decoder`](crates/citrea-decoder/) | Citrea DA inscription parser (sequencer commitments, batch proofs) | ✅ | ✅ |
-| [`cli`](crates/cli/) | `binst` sovereign CLI toolkit | — | — |
+| Crate | Purpose | Status |
+|---|---|---|
+| [`binst-inscription`](crates/binst-inscription/) | Parses envelopes and bodies, versions 0 and 1 | Implemented |
+| [`binst-btc`](crates/binst-btc/) | Builds commit and reveal transactions | Implemented |
+| [`binst-evm`](crates/binst-evm/) | Encodes contract calls; JSON-RPC client | Implemented for `BINSTProcess` and `BINSTProcessFactory` |
+| [`citrea-decoder`](crates/citrea-decoder/) | Parses Citrea's data in Bitcoin transactions | Commitments: implemented. Proofs: format used before November 2026 only |
+| [`binst-decoder`](crates/binst-decoder/) | Relates L2 state differences to contract fields; compiles spending policies | Implemented for the superseded contracts only |
+| [`cli`](crates/cli/) (package `citrea-scanner`) | The command `binst` | Implemented |
 
-\* `binst-decoder` uses `std` for the `vault` module (miniscript).
+`binst-btc`, `binst-evm` and `binst-decoder` have a feature `wasm` for the browser. In the first two, the default feature `std` includes an HTTP client (`ureq`).
 
-All library crates use feature gates: `std` for native HTTP (ureq), `wasm` for browser (web-sys/js-sys).
+## Known limitations
 
-## CLI
+1. **Layout of the commit.** `binst-btc` locks the commit output to the admin key in the script leaf, over a NUMS internal key, so the output can be spent only by its reveal. `binst-next` uses a one-time key instead. A child's reveal spends the parent first and returns its full value, so the fee cannot consume the parent.
+2. **Proof format.** Citrea replaced RISC Zero with SP1. On testnet, the last RISC Zero proofs are in Bitcoin block 161,766 (about 16 November 2026) and cover L2 blocks up to 33,985,925. `citrea-decoder` does not extract the output of proofs in the new format.
+3. **Contracts.** `binst-decoder` has storage layouts for `Institution`, `ProcessTemplate`, `ProcessInstance` and `BINSTDeployer`. It has none for `BINSTProcess`.
+4. **Chunks and method identifiers.** `citrea-decoder` expects a signature and a signer key in every transaction. Chunks and method-identifier updates have neither, so it does not parse them.
+5. **No verification of proofs or signatures.** The decoders parse Citrea's payloads. They verify neither the validity proofs nor the signatures on the payloads.
+
+## Command-line tool
 
 ```bash
 cargo install --path crates/cli
 
-# Query Bitcoin settlement finality
-binst finality --tx 0xabc123...
-
-# Inspect a deployed process instance
-binst instance --address 0x5490...f7c9
-
-# Derive a vault address from admin pubkey
-binst vault --admin 79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
-
-# Query factory state
-binst factory --template "abc123...i0"
-
-# Scan Bitcoin blocks for Citrea DA inscriptions
+binst finality --tx <L2 transaction hash>       # stage of an L2 transaction
+binst factory --template <inscription id>       # instances that cite a definition
+binst instance --address <instance address>     # state of an instance
+binst vault --admin <x-only public key>         # single-key address declared in institution bodies
+binst scan --block 127747                       # Citrea data in a block, through Bitcoin Core
 binst scan --citrea-rpc https://rpc.testnet.citrea.xyz --block 127747
 ```
 
-All subcommands support `--format json` for scripting.
+Each command accepts `--format json`.
+
+### `binst inscribe`
+
+```bash
+binst inscribe --file institution.json --private-key <testnet4 WIF or hex> --network testnet4
+```
+
+The command builds the commit and reveal transactions, signs them locally and broadcasts both through the mempool.space API. No local node is needed. Before broadcasting, it saves both signed transactions to `binst-inscribe-<commit txid>.json` in the system's temporary directory, so that a reveal that failed can be sent again.
+
+Limits:
+
+- **Test networks only** (`testnet4`, `signet`). A WIF key must match the network.
+- **No child inscriptions.** The option `--parent` is refused, because the signer handles a reveal with one input only. Definitions that are to be verified children must be published from `binst-next`.
+- **The key is an argument.** It is visible to other processes on the machine while the command runs. Use a throwaway key.
+
+## Demonstration (`demo.sh`)
+
+`./demo.sh` inscribes an institution and a process definition on testnet4 with `binst inscribe`, then creates and executes an instance on Citrea testnet with Foundry's `cast`. It asks for the keys at a hidden prompt, keeps its files in a temporary directory that it deletes on exit, and can run the L2 part alone.
+
+The definition names the institution in its body only. It is therefore a declared child and not a verified one.
+
+Requirements: `cargo`, `curl`, `jq`, `python3`, Foundry's `cast`, a funded testnet4 key and a Citrea testnet key.
 
 ## Metaprotocol
 
-BINST inscriptions use the Ordinals envelope format with metaprotocol tag `binst`. Entity types:
-
-| Type | Purpose | Linking |
+| Type | Parent | Status |
 |---|---|---|
-| `institution` | Root identity anchor | — |
-| `process_template` | Workflow definition (steps) | `institution_id` + parent tag 3 |
-| `process_instance` | Execution record | `template_id` |
-| `step_execution` | Evidence for a step | `instance_id` |
-| `state_digest` | L2 state snapshot | `institution_id` |
+| `institution` | None | In use on testnet4 |
+| `process_template` | `institution` | Version 0 in use on testnet4; version 1 experimental |
+| `process_instance` | `process_template` | Specified; not used by the pilot |
+| `step_execution` | `process_instance` | Specified; not used |
+| `state_digest` | `institution` | Specified; not used |
 
-Schema and examples: [`schema/`](schema/)
+A definition is attributed to an institution if three conditions hold: its body names the institution, its envelope names it as parent (tag 3), and its reveal transaction spends the output that carries it. The first two are declarations that anyone can make. The third requires the holder's signature. The rule is applied by Ordinals indexers and is not a rule of Bitcoin's consensus.
 
-### Provenance chain
+Schema and examples: [`schema/`](schema/).
 
-Inscriptions form an on-chain hierarchy via two mechanisms:
-1. **Body fields** — `institution_id`, `template_id` in the JSON body
-2. **Ordinals parent tag** (tag 3) — parent inscription sat spent as input in the child's reveal tx
+## Spending policies
 
-This creates a verifiable chain: Institution → ProcessTemplate → ProcessInstance, anchored on Bitcoin.
+`binst-decoder::vault` compiles two kinds of output:
 
-## Vault
+- `tr(H, pk(admin))`, the address that the application declares in the field `vault`;
+- the policy `or(and(pk(admin), older(144)), thresh(2, pk(A), pk(B), pk(C)))`.
 
-The pilot uses a single-admin vault descriptor:
+`H` is the point without a known private key given in BIP 341. **Neither protects an institution at present.** The inscription is held in an ordinary output of the holder's wallet. See [Spending Policies for the Inscription](https://bitcoin-institutions.github.io/binst-pilot-docs/bitcoin/taproot-vault.html).
 
-```
-tr(NUMS, {pk(admin)})
-```
+## Contracts
 
-- **NUMS internal key** — key-path unspendable (wallet cannot sweep via coin selection)
-- **Single Tapscript leaf** — admin can spend via script-path when needed
-- Forward-compatible with covenant enforcement (OP_CTV/OP_CAT) when opcodes activate
+| Contract | Address on Citrea testnet |
+|---|---|
+| `BINSTProcessFactory` | `0x6a1d2adbac8682773ed6700d2118c709c8ce5000` |
+| `BINSTProcess` | One per instance |
 
-The full committee vault (`VaultPolicy`) supports timelocked admin recovery + 2-of-3 committee emergency spend.
+The sources are in [`binst-pilot`](https://github.com/Bitcoin-Institutions/binst-pilot/tree/main/contracts/process). Any address may execute any step.
 
-## Smart Contracts
+## Stages of an L2 transaction
 
-Two active contracts on Citrea (thin L2 architecture):
+| Stage | Meaning |
+|---|---|
+| Soft confirmation | Included by the sequencer |
+| Committed | Covered by a commitment confirmed on Bitcoin |
+| Proven | Covered by a batch proof that Citrea's full nodes accept. Bitcoin does not verify it, and test networks permit mock proofs |
 
-| Contract | Address (Citrea testnet) | Purpose |
-|---|---|---|
-| `BINSTProcessFactory` | `0x6a1d...5000` | Deploys self-contained process instances |
-| `BINSTProcess` | *(per-instance)* | Embedded steps + `templateInscriptionId` L1 anchor |
-
-Source: [`binst-pilot/contracts/process/`](https://github.com/Bitcoin-Institutions/binst-pilot/tree/main/binst-pilot/contracts/process)
-
-## Bitcoin Settlement Finality
-
-Citrea transactions settle to Bitcoin through three tiers:
-
-| Tier | Meaning | Finality |
-|---|---|---|
-| **Soft Confirmation** | Sequencer included the tx | Seconds |
-| **Committed** | Batch posted to Bitcoin via DA inscription | ~10 min |
-| **Proven** | ZK proof verified on Bitcoin | Hours–days |
-
-The `binst finality` command and `binst-evm::FinalityTier` classify any L2 block or transaction.
-
-## Testing
+## Tests
 
 ```bash
-# Run all 106 tests
 cargo test --workspace
-
-# Run live Citrea testnet tests (requires network)
-cargo test --workspace -- --ignored
-
-# Run a specific crate
-cargo test -p binst-evm
+cargo test --workspace -- --ignored     # queries Citrea testnet
 ```
 
-| Crate | Tests |
+The source contains 126 tests, of which 4 require network access: `binst-decoder` 59, `binst-evm` 22, `binst-inscription` 21, `citrea-decoder` 7, `binst-btc` 9, `citrea-scanner` 8.
+
+## Documents
+
+| Document | Contents |
 |---|---|
-| `binst-btc` | 6 |
-| `binst-decoder` | 54 + 5 e2e |
-| `binst-evm` | 18 + 4 live (ignored) |
-| `binst-inscription` | 11 |
-| `citrea-decoder` | 7 |
-| `cli` | 5 |
-| **Total** | **106 passing** |
+| [conceptual.md](conceptual.md) | Overview for readers new to the protocol |
+| [BITCOIN-IDENTITY.md](BITCOIN-IDENTITY.md) | Identity, control and provenance |
+| [DECODING.md](DECODING.md) | Citrea's data on Bitcoin |
+| [schema/README.md](schema/README.md) | Schema |
 
-## Project Structure
+## Licence
 
-```
-binst-protocol/
-├── Cargo.toml                    # Workspace root
-├── schema/
-│   ├── binst-metaprotocol.json   # JSON Schema for inscription bodies
-│   └── examples/                 # Example inscription JSON files
-└── crates/
-    ├── binst-inscription/        # Envelope parser
-    ├── binst-decoder/            # State diff decoder + vault
-    ├── binst-evm/                # ABI + RPC client
-    ├── binst-btc/                # PSBT + inscription pipeline
-    ├── citrea-decoder/           # Citrea DA parser
-    └── cli/                      # binst CLI binary
-        └── src/
-            ├── main.rs           # Clap subcommand dispatcher
-            ├── scanner.rs        # Citrea DA block scanner
-            └── cmd/              # Subcommand implementations
-                ├── finality.rs
-                ├── factory.rs
-                ├── instance.rs
-                ├── vault.rs
-                └── scan.rs
-```
-
-## Related Repositories
-
-| Repo | Purpose |
-|---|---|
-| [binst-pilot](https://github.com/Bitcoin-Institutions/binst-pilot) | Solidity contracts + TypeScript scripts (Hardhat) |
-| [binst-pilot-webapp](https://github.com/Bitcoin-Institutions/binst-pilot-webapp) | Rust/WASM single-page app (source of truth for features) |
-| [binst-pilot-docs](https://github.com/Bitcoin-Institutions/binst-pilot-docs) | mdbook documentation |
-
-## Networks
-
-| Network | Chain | RPC | Explorer |
-|---|---|---|---|
-| Bitcoin Testnet4 | — | Mempool.space API | [mempool.space/testnet4](https://mempool.space/testnet4) |
-| Citrea Testnet | 5115 | `https://rpc.testnet.citrea.xyz` | [explorer.testnet.citrea.xyz](https://explorer.testnet.citrea.xyz) |
-
-## License
-
-Apache-2.0
+MIT. See [LICENSE](LICENSE).

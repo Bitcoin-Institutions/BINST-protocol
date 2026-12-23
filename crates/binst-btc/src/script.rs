@@ -39,6 +39,14 @@ pub fn build_inscription_script(
     admin_pubkey: &XOnlyPublicKey,
     parent_inscription_id: Option<&str>,
 ) -> Result<ScriptBuf, String> {
+    // An institution's `admin` is the anchor for control and L2 authorization,
+    // so it must be a real x-only key, not a placeholder.
+    if let BinstEntity::Institution(inst) = entity {
+        inst.admin.parse::<XOnlyPublicKey>().map_err(|_| {
+            format!("Institution admin must be a 64-hex x-only public key, got {:?}", inst.admin)
+        })?;
+    }
+
     let body = serde_json::to_vec(entity).map_err(|e| format!("JSON serialize: {e}"))?;
     let content_type = b"application/json";
 
@@ -128,6 +136,28 @@ fn encode_parent_id_bytes(parent_id: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_placeholder_admin() {
+        use binst_inscription::InstitutionBody;
+        use std::str::FromStr;
+        let key = XOnlyPublicKey::from_str(
+            "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        )
+        .unwrap();
+        let entity = BinstEntity::Institution(InstitutionBody {
+            v: 0,
+            name: "X".into(),
+            admin: "<connect wallet>".into(),
+            citrea_contract: None,
+            membership_rune: None,
+            description: None,
+            website: None,
+            vault: None,
+        });
+        let err = build_inscription_script(&entity, &key, None).unwrap_err();
+        assert!(err.contains("x-only public key"), "{err}");
+    }
 
     #[test]
     fn encode_parent_id_vout_zero() {
